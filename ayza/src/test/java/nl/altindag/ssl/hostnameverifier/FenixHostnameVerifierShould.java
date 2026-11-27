@@ -17,10 +17,9 @@
 package nl.altindag.ssl.hostnameverifier;
 
 import java.util.ArrayList;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.stream.IntStream;
 import nl.altindag.ssl.util.CertificateUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -136,6 +135,7 @@ class FenixHostnameVerifierShould {
         assertThat(hostnameVerifier.verify("foo.com", sslSession)).isFalse();
         assertThat(hostnameVerifier.verify("a.foo.com", sslSession)).isFalse();
         assertThat(hostnameVerifier.verify("github.com", sslSession)).isTrue();
+        assertThat(hostnameVerifier.verify("github.com.", sslSession)).isTrue();
         assertThat(hostnameVerifier.verify("a.github.com", sslSession)).isFalse();
     }
 
@@ -537,15 +537,37 @@ class FenixHostnameVerifierShould {
 
     @Test
     void beConcurrentFriendly() throws Exception {
-        int cores = Runtime.getRuntime().availableProcessors();
-        var executor = Executors.newFixedThreadPool(cores);
-        var futures = new ArrayList<Future<?>>();
-        IntStream.range(1, cores).forEach(i -> {
-            futures.add(executor.submit(() -> hostnameVerifier.verify("���.com", null)));
-        });
-        executor.shutdown();
-        for (Future<?> future : futures) {
-            future.get();
+        int threadCount = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int taskCount = 100;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        List<Future<Boolean>> futures = new ArrayList<>(threadCount * taskCount * 2);
+
+        try (InputStream githubResource = getClass().getClassLoader().getResourceAsStream("pem/github-certificate.pem");
+             InputStream badSslResource = getClass().getClassLoader().getResourceAsStream("pem/badssl-certificate.pem")) {
+
+            assertThat(githubResource).isNotNull();
+            assertThat(badSslResource).isNotNull();
+
+            SSLSession githubSession = createSslSession(CertificateUtils.loadCertificate(githubResource));
+            SSLSession badSslSession = createSslSession(CertificateUtils.loadCertificate(badSslResource));
+
+            assertThat(hostnameVerifier.verify("github.com.", githubSession)).isTrue();
+            assertThat(hostnameVerifier.verify("badssl.com.", githubSession)).isFalse();
+            assertThat(hostnameVerifier.verify("badssl.com.", badSslSession)).isTrue();
+            assertThat(hostnameVerifier.verify("github.com.", badSslSession)).isFalse();
+
+            for (int i = 0; i < taskCount; i++) {
+                for (int j = 0; j < threadCount; j++) {
+                    futures.add(executor.submit(() -> hostnameVerifier.verify("github.com.", githubSession)));
+                    futures.add(executor.submit(() -> hostnameVerifier.verify("badssl.com.", badSslSession)));
+                }
+            }
+
+            for (Future<Boolean> future : futures) {
+                assertThat(future.get()).isTrue();
+            }
+        } finally {
+            executor.shutdown();
         }
     }
 
