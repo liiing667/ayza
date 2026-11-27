@@ -5,6 +5,7 @@ changes with their rationale when appropriate:
 
 ### v10.1.2
  - Resolve bug report for Windows intermediate certificates when JNA is absent, see also: [Ayza issue 798](https://github.com/Hakky54/ayza/discussions/798)
+ - Validate the configured protocols and cipher suites against the runtime SSLContext. Unsupported or blank values now throw an exception instead of being silently ignored and falling back to the JVM defaults, ensuring the resulting SSL parameters only contain explicitly requested and verified values
  - Bumped dependencies
 ### v10.1.1
  - Added method for creating TrustManager from root ca and intermediate ca while using certificate-chain builder

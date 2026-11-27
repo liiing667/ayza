@@ -94,6 +94,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static nl.altindag.ssl.TestConstants.EMPTY;
 import static nl.altindag.ssl.TestConstants.HOME_DIRECTORY;
@@ -1905,6 +1906,76 @@ class SSLFactoryShould {
 
         assertThat(sslFactory.getSslContext()).isNotNull();
         assertThat(sslFactory.getProtocols()).contains("TLSv1.2");
+    }
+
+    @Test
+    void throwExceptionWhenAnUnsupportedCipherIsProvided() {
+        SSLFactory.Builder sslFactoryBuilder = SSLFactory.builder()
+                .withDefaultTrustMaterial()
+                .withCiphers("THIS_IS_NOT_A_VALID_CIPHER");
+
+        assertThatThrownBy(sslFactoryBuilder::build)
+                .isInstanceOf(GenericSecurityException.class)
+                .hasMessageContaining("not supported by the runtime SSLContext")
+                .hasMessageContaining("THIS_IS_NOT_A_VALID_CIPHER");
+    }
+
+    @Test
+    void throwExceptionWhenAnUnsupportedProtocolIsProvided() {
+        SSLFactory.Builder sslFactoryBuilder = SSLFactory.builder()
+                .withDefaultTrustMaterial()
+                .withProtocols("THIS_IS_NOT_A_VALID_PROTOCOL");
+
+        assertThatThrownBy(sslFactoryBuilder::build)
+                .isInstanceOf(GenericSecurityException.class)
+                .hasMessageContaining("not supported by the runtime SSLContext")
+                .hasMessageContaining("THIS_IS_NOT_A_VALID_PROTOCOL");
+    }
+
+    @Test
+    void throwExceptionWhenABlankCipherIsProvided() {
+        assertThatThrownBy(() -> SSLFactory.builder()
+                .withDefaultTrustMaterial()
+                .withCiphers("   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("blank cipher suite");
+    }
+
+    @Test
+    void throwExceptionWhenABlankProtocolIsProvided() {
+        assertThatThrownBy(() -> SSLFactory.builder()
+                .withDefaultTrustMaterial()
+                .withProtocols("   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("blank protocol");
+    }
+
+    @Test
+    void retainOnlyTheRequestedCiphersAndProtocolsWithoutFallingBackToDefaults() throws Exception {
+        String requestedCipher = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+        String requestedProtocol = "TLSv1.2";
+
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(null, null, null);
+        SSLParameters defaultSSLParameters = sslContext.getDefaultSSLParameters();
+
+        SSLFactory sslFactory = SSLFactory.builder()
+                .withDefaultTrustMaterial()
+                .withCiphers(requestedCipher)
+                .withProtocols(requestedProtocol)
+                .build();
+
+        assertThat(sslFactory.getCiphers()).containsExactly(requestedCipher);
+        assertThat(sslFactory.getProtocols()).containsExactly(requestedProtocol);
+
+        assertThat(sslFactory.getCiphers())
+                .doesNotContainAnyElementsOf(Arrays.stream(defaultSSLParameters.getCipherSuites())
+                        .filter(cipher -> !cipher.equals(requestedCipher))
+                        .collect(Collectors.toList()));
+        assertThat(sslFactory.getProtocols())
+                .doesNotContainAnyElementsOf(Arrays.stream(defaultSSLParameters.getProtocols())
+                        .filter(protocol -> !protocol.equals(requestedProtocol))
+                        .collect(Collectors.toList()));
     }
 
     @Test

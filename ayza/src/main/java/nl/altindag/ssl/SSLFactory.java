@@ -78,7 +78,6 @@ import java.util.stream.Collectors;
 
 import static java.util.Objects.isNull;
 import static java.util.Objects.nonNull;
-import static nl.altindag.laleler.CollectorsUtils.toStringArray;
 import static nl.altindag.laleler.ValidationUtils.requireNotBlank;
 import static nl.altindag.laleler.ValidationUtils.requireNotEmpty;
 
@@ -180,6 +179,10 @@ public final class SSLFactory {
                 "and Trust material are not present. Please provide at least a Trust material.";
         private static final String CERTIFICATE_VALIDATION_EXCEPTION_MESSAGE = "Failed to load the certificate(s). No certificate has been provided.";
         private static final String SYSTEM_PROPERTY_VALIDATION_EXCEPTION_MESSAGE = "Failed to load the System property for [%s] because it does not contain any value";
+        private static final String UNSUPPORTED_CIPHER_VALIDATION_EXCEPTION_MESSAGE = "Could not create instance of SSLFactory because the following cipher suite(s) are not supported by the runtime SSLContext: [%s]. " +
+                "Please provide only cipher suites which are supported and enabled by the JVM. The supported cipher suites are: [%s]";
+        private static final String UNSUPPORTED_PROTOCOL_VALIDATION_EXCEPTION_MESSAGE = "Could not create instance of SSLFactory because the following protocol(s) are not supported by the runtime SSLContext: [%s]. " +
+                "Please provide only protocols which are supported and enabled by the JVM. The supported protocols are: [%s]";
 
         private String sslContextAlgorithm = "TLS";
         private Provider securityProvider = null;
@@ -790,12 +793,12 @@ public final class SSLFactory {
         }
 
         public Builder withCiphers(String... ciphers) {
-            this.ciphers.addAll(Arrays.asList(ciphers));
+            this.ciphers.addAll(validateCiphers(ciphers));
             return this;
         }
 
         public Builder withExcludedCiphers(String... ciphers) {
-            this.excludedCiphers.addAll(Arrays.asList(ciphers));
+            this.excludedCiphers.addAll(validateCiphers(ciphers));
             return this;
         }
 
@@ -810,12 +813,12 @@ public final class SSLFactory {
         }
 
         public Builder withProtocols(String... protocols) {
-            this.protocols.addAll(Arrays.asList(protocols));
+            this.protocols.addAll(validateProtocols(protocols));
             return this;
         }
 
         public Builder withExcludedProtocols(String... protocols) {
-            this.excludedProtocols.addAll(Arrays.asList(protocols));
+            this.excludedProtocols.addAll(validateProtocols(protocols));
             return this;
         }
 
@@ -833,6 +836,28 @@ public final class SSLFactory {
                     .distinct().collect(Collectors.toList());
 
             return requireNotEmpty(propertyValues, String.format(SYSTEM_PROPERTY_VALIDATION_EXCEPTION_MESSAGE, systemProperty));
+        }
+
+        private List<String> validateCiphers(String... ciphers) {
+            List<String> validatedCiphers = new ArrayList<>();
+            for (String cipher : ciphers) {
+                requireNotBlank(cipher, "A blank cipher suite has been provided. Cipher suites should contain a value, but an empty or blank value was present.");
+                if (!validatedCiphers.contains(cipher)) {
+                    validatedCiphers.add(cipher);
+                }
+            }
+            return validatedCiphers;
+        }
+
+        private List<String> validateProtocols(String... protocols) {
+            List<String> validatedProtocols = new ArrayList<>();
+            for (String protocol : protocols) {
+                requireNotBlank(protocol, "A blank protocol has been provided. Protocols should contain a value, but an empty or blank value was present.");
+                if (!validatedProtocols.contains(protocol)) {
+                    validatedProtocols.add(protocol);
+                }
+            }
+            return validatedProtocols;
         }
 
         public Builder withNeedClientAuthentication() {
@@ -981,20 +1006,43 @@ public final class SSLFactory {
 
         private SSLParameters createSslParameters(SSLContext sslContext) {
             SSLParameters defaultSSLParameters = sslContext.getDefaultSSLParameters();
-            List<String> defaultCiphers = Arrays.asList(defaultSSLParameters.getCipherSuites());
-            List<String> defaultProtocols = Arrays.asList(defaultSSLParameters.getProtocols());
+            SSLParameters supportedSSLParameters = sslContext.getSupportedSSLParameters();
 
-            String[] preferredCiphers = ciphers.stream()
-                    .distinct()
-                    .filter(StringUtils::isNotBlank)
-                    .filter(defaultCiphers::contains)
-                    .collect(toStringArray());
+            List<String> supportedCiphers = Arrays.asList(supportedSSLParameters.getCipherSuites());
+            List<String> supportedProtocols = Arrays.asList(supportedSSLParameters.getProtocols());
 
-            String[] preferredProtocols = protocols.stream()
-                    .distinct()
+            List<String> requestedCiphers = ciphers.stream()
                     .filter(StringUtils::isNotBlank)
-                    .filter(defaultProtocols::contains)
-                    .collect(toStringArray());
+                    .distinct()
+                    .collect(Collectors.toList());
+
+            List<String> requestedProtocols = protocols.stream()
+                    .filter(StringUtils::isNotBlank)
+                    .distinct()
+                    .collect(Collectors.toList());
+
+            List<String> unsupportedCiphers = requestedCiphers.stream()
+                    .filter(cipher -> !supportedCiphers.contains(cipher))
+                    .collect(Collectors.toList());
+            if (!unsupportedCiphers.isEmpty()) {
+                throw new GenericSecurityException(String.format(
+                        UNSUPPORTED_CIPHER_VALIDATION_EXCEPTION_MESSAGE,
+                        String.join(", ", unsupportedCiphers),
+                        String.join(", ", supportedCiphers)));
+            }
+
+            List<String> unsupportedProtocols = requestedProtocols.stream()
+                    .filter(protocol -> !supportedProtocols.contains(protocol))
+                    .collect(Collectors.toList());
+            if (!unsupportedProtocols.isEmpty()) {
+                throw new GenericSecurityException(String.format(
+                        UNSUPPORTED_PROTOCOL_VALIDATION_EXCEPTION_MESSAGE,
+                        String.join(", ", unsupportedProtocols),
+                        String.join(", ", supportedProtocols)));
+            }
+
+            String[] preferredCiphers = requestedCiphers.toArray(new String[0]);
+            String[] preferredProtocols = requestedProtocols.toArray(new String[0]);
 
             sslParameters.setCipherSuites(preferredCiphers);
             sslParameters.setProtocols(preferredProtocols);

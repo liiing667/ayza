@@ -384,6 +384,13 @@ SSLFactory.builder()
           .build();
 ```
 
+The provided protocols and cipher suites are validated against the protocols and cipher suites which are actually
+supported by the runtime SSLContext of the JVM. When a protocol or cipher suite is not supported, or when a blank
+value is provided, the `build()` method (or the corresponding `withProtocols`/`withCiphers` method for blank values)
+will throw an exception containing the offending value and the list of supported values. Invalid values are never
+silently ignored, therefore the resulting SSL parameters will only ever contain explicitly requested, verified values
+and will not fall back to the full set of JVM defaults beyond the approved configuration.
+
 ### Enhanceable hostname verifier
 If you want to improve or whitelist certain hostnames from the default hostname verifier, you can apply the snippet bellow. If the method body returns true the hostname will be trusted by default
 ```text
