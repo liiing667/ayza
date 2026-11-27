@@ -33,6 +33,7 @@ import java.security.Principal;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.Collections;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -253,6 +254,47 @@ class AggregatedX509ExtendedTrustManagerShould {
 
         assertThat(suppressedException.getCause()).isInstanceOf(InvalidAlgorithmParameterException.class);
         assertThat(suppressedException.getCause().getMessage()).isEqualTo("the trustAnchors parameter must be non-empty");
+    }
+
+    @Test
+    void continueValidatingWithRemainingTrustManagerWhenAnEmptyTrustStoreIsPresent() throws KeyStoreException {
+        KeyStore emptyTrustStore = KeyStoreUtils.createKeyStore();
+        X509ExtendedTrustManager emptyTrustManager = TrustManagerUtils.createTrustManager(emptyTrustStore);
+
+        KeyStore trustStore = KeyStoreUtils.loadKeyStore(KEYSTORE_LOCATION + TRUSTSTORE_FILE_NAME, TRUSTSTORE_PASSWORD);
+        X509ExtendedTrustManager validTrustManager = TrustManagerUtils.createTrustManager(trustStore);
+        X509Certificate[] certificateChain = KeyStoreTestUtils.getTrustedX509Certificates(trustStore);
+
+        AggregatedX509ExtendedTrustManager aggregatedTrustManager = new AggregatedX509ExtendedTrustManager(
+                Arrays.asList(emptyTrustManager, validTrustManager));
+
+        assertThatCode(() -> aggregatedTrustManager.checkServerTrusted(certificateChain, "RSA"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> aggregatedTrustManager.checkServerTrusted(certificateChain, "RSA", SOCKET))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> aggregatedTrustManager.checkServerTrusted(certificateChain, "RSA", SSL_ENGINE))
+                .doesNotThrowAnyException();
+
+        assertThat(aggregatedTrustManager.getAcceptedIssuers())
+                .containsExactly(validTrustManager.getAcceptedIssuers()[0]);
+    }
+
+    @Test
+    void keepHandshakeVerdictAndAcceptedIssuersConsistentWhenNestedInsideAnotherAggregatedTrustManager() throws KeyStoreException {
+        KeyStore trustStore = KeyStoreUtils.loadKeyStore(KEYSTORE_LOCATION + TRUSTSTORE_FILE_NAME, TRUSTSTORE_PASSWORD);
+        X509Certificate[] certificateChain = KeyStoreTestUtils.getTrustedX509Certificates(trustStore);
+        X509Certificate trustedCertificate = TrustManagerUtils.createTrustManager(trustStore).getAcceptedIssuers()[0];
+
+        X509ExtendedTrustManager emptyTrustManager = TrustManagerUtils.createTrustManager(KeyStoreUtils.createKeyStore());
+        X509ExtendedTrustManager innerAggregatedTrustManager = TrustManagerUtils.combine(
+                Arrays.asList(emptyTrustManager, TrustManagerUtils.createTrustManager(trustStore)));
+        X509ExtendedTrustManager outerAggregatedTrustManager = TrustManagerUtils.combine(
+                Arrays.asList(innerAggregatedTrustManager, TrustManagerUtils.createTrustManager(trustStore)));
+
+        assertThatCode(() -> outerAggregatedTrustManager.checkClientTrusted(certificateChain, "RSA"))
+                .doesNotThrowAnyException();
+        assertThat(outerAggregatedTrustManager.getAcceptedIssuers())
+                .containsOnly(trustedCertificate);
     }
 
     @Test

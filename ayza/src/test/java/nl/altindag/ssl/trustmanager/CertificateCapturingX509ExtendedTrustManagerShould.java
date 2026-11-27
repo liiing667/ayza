@@ -106,6 +106,38 @@ class CertificateCapturingX509ExtendedTrustManagerShould {
     }
 
     @Test
+    void appendNewCertificateChainWithoutDuplicatingPreviouslyCapturedCertificates() throws CertificateException {
+        X509Certificate firstCertificate = mock(X509Certificate.class);
+        X509Certificate secondCertificate = mock(X509Certificate.class);
+        X509ExtendedTrustManager trustManager = mock(X509ExtendedTrustManager.class);
+        Map<String, List<X509Certificate>> certificatesCollector = new ConcurrentHashMap<>();
+
+        CertificateCapturingX509ExtendedTrustManager victim = new CertificateCapturingX509ExtendedTrustManager(trustManager, certificatesCollector);
+        victim.checkServerTrusted(new X509Certificate[]{firstCertificate}, null);
+        victim.checkServerTrusted(new X509Certificate[]{secondCertificate}, null);
+
+        assertThat(certificatesCollector.get("no-host"))
+                .containsExactly(firstCertificate, secondCertificate);
+    }
+
+    @Test
+    void appendMultipleChainsWithoutDuplicatingPreviouslyCapturedCertificates() throws CertificateException {
+        X509Certificate firstCertificate = mock(X509Certificate.class);
+        X509Certificate secondCertificate = mock(X509Certificate.class);
+        X509Certificate thirdCertificate = mock(X509Certificate.class);
+        X509ExtendedTrustManager trustManager = mock(X509ExtendedTrustManager.class);
+        Map<String, List<X509Certificate>> certificatesCollector = new ConcurrentHashMap<>();
+
+        CertificateCapturingX509ExtendedTrustManager victim = new CertificateCapturingX509ExtendedTrustManager(trustManager, certificatesCollector);
+        victim.checkClientTrusted(new X509Certificate[]{firstCertificate}, null);
+        victim.checkClientTrusted(new X509Certificate[]{secondCertificate}, null);
+        victim.checkClientTrusted(new X509Certificate[]{thirdCertificate}, null);
+
+        assertThat(certificatesCollector.get("no-host"))
+                .containsExactly(firstCertificate, secondCertificate, thirdCertificate);
+    }
+
+    @Test
     void checkServerTrustedWithSocket() throws CertificateException {
         X509Certificate certificate = mock(X509Certificate.class);
         X509Certificate[] chain = new X509Certificate[]{certificate};
