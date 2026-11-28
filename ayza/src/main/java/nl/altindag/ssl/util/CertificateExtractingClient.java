@@ -65,15 +65,12 @@ public class CertificateExtractingClient {
 
     private final boolean shouldResolveRootCa;
     private final Proxy proxy;
-    private final SSLFactory sslFactoryForCertificateCapturing;
     private final SSLFactory unsafeSslFactory;
     private final SSLSocketFactory unsafeSslSocketFactory;
-    private final SSLSocketFactory certificateCapturingSslSocketFactory;
-    private final Map<String, List<X509Certificate>> certificatesCollector;
     private final Duration timeout;
 
-    private final ClientConfig clientConfig;
     private final ClientRunnable clientRunnable;
+    private final PasswordAuthentication passwordAuthentication;
 
     private CertificateExtractingClient(boolean shouldResolveRootCa,
                                         Proxy proxy,
@@ -85,25 +82,17 @@ public class CertificateExtractingClient {
         this.proxy = proxy;
         this.timeout = timeout;
         this.clientRunnable = clientRunnable;
+        this.passwordAuthentication = passwordAuthentication;
         if (passwordAuthentication != null) {
             Authenticator authenticator = AuthenticatorUtils.create(passwordAuthentication);
             Authenticator.setDefault(authenticator);
         }
 
-        certificatesCollector = new ConcurrentHashMap<>();
-        X509ExtendedTrustManager certificateCapturingTrustManager = TrustManagerUtils.createCertificateCapturingTrustManager(certificatesCollector);
-
-        sslFactoryForCertificateCapturing = SSLFactory.builder()
-                .withTrustMaterial(certificateCapturingTrustManager)
-                .build();
-
         unsafeSslFactory = SSLFactory.builder()
                 .withUnsafeTrustMaterial()
                 .build();
 
-        certificateCapturingSslSocketFactory = sslFactoryForCertificateCapturing.getSslSocketFactory();
         unsafeSslSocketFactory = unsafeSslFactory.getSslSocketFactory();
-        clientConfig = new ClientConfig(sslFactoryForCertificateCapturing, proxy, passwordAuthentication, timeout);
     }
 
     static CertificateExtractingClient getInstance() {
@@ -114,34 +103,38 @@ public class CertificateExtractingClient {
     }
 
     public List<X509Certificate> get(String url) {
-        clearCertificatesCollector();
-        call(url);
+        CertificateCapturingContext certificateCapturingContext = createCertificateCapturingContext();
+        call(url, certificateCapturingContext);
 
-        try {
-            return getCertificatesCollector().values()
-                    .stream()
-                    .flatMap(Collection::stream)
-                    .collect(toUnmodifiableList());
-        } finally {
-            clearCertificatesCollector();
-            SSLSessionUtils.invalidateCaches(sslFactoryForCertificateCapturing);
-        }
+        return certificateCapturingContext.certificatesCollector.values()
+                .stream()
+                .flatMap(Collection::stream)
+                .collect(toUnmodifiableList());
     }
 
     public void call(String url) {
-        call(url, null);
+        call(url, createCertificateCapturingContext());
     }
 
     public void call(String url, ClientRunnable clientRunnable) {
+        call(url, clientRunnable, createCertificateCapturingContext());
+    }
+
+    private void call(String url, CertificateCapturingContext certificateCapturingContext) {
+        call(url, null, certificateCapturingContext);
+    }
+
+    private void call(String url, ClientRunnable clientRunnable, CertificateCapturingContext certificateCapturingContext) {
         try {
             URI uri = URI.create(url);
+            ClientConfig clientConfig = new ClientConfig(certificateCapturingContext.sslFactory, proxy, passwordAuthentication, timeout);
             if (clientRunnable != null) {
                 clientRunnable.run(clientConfig, uri);
             } else if (this.clientRunnable != null) {
                 this.clientRunnable.run(clientConfig, uri);
             } else if ("https".equalsIgnoreCase(uri.getScheme())) {
                 HttpsURLConnection connection = (HttpsURLConnection) createConnection(uri.toURL());
-                connection.setSSLSocketFactory(certificateCapturingSslSocketFactory);
+                connection.setSSLSocketFactory(certificateCapturingContext.sslSocketFactory);
                 connection.setConnectTimeout((int) timeout.toMillis());
                 connection.setReadTimeout((int) timeout.toMillis());
                 connection.connect();
@@ -150,14 +143,51 @@ public class CertificateExtractingClient {
                 return;
             }
 
-            List<X509Certificate> resolvedRootCa = shouldResolveRootCa ? getRootCaFromChainIfPossible(certificatesCollector.get(uri.getHost())) : Collections.emptyList();
-            certificatesCollector.get(uri.getHost()).addAll(resolvedRootCa);
+            List<X509Certificate> certificateChain = certificateCapturingContext.certificatesCollector.get(uri.getHost());
+            List<X509Certificate> resolvedRootCa = shouldResolveRootCa ? getRootCaFromChainIfPossible(certificateChain) : Collections.emptyList();
+            if (certificateChain != null) {
+                certificateChain.addAll(resolvedRootCa);
+            }
         } catch (IOException exception) {
             if (exception instanceof SocketTimeoutException || exception.getCause() instanceof SocketTimeoutException) {
                 LOGGER.debug(String.format("The client didn't get a respond within the configured time-out of [%d] milliseconds from: [%s]", timeout.toMillis(), url));
                 return;
             }
             throw new GenericIOException(String.format("Failed getting certificate from: [%s]", url), exception);
+        } finally {
+            SSLSessionUtils.invalidateCaches(certificateCapturingContext.sslFactory);
+        }
+    }
+
+    private CertificateCapturingContext createCertificateCapturingContext() {
+        Map<String, List<X509Certificate>> certificatesCollector = new ConcurrentHashMap<>();
+        X509ExtendedTrustManager certificateCapturingTrustManager = TrustManagerUtils.createCertificateCapturingTrustManager(certificatesCollector);
+
+        SSLFactory sslFactory = SSLFactory.builder()
+                .withTrustMaterial(certificateCapturingTrustManager)
+                .build();
+
+        return new CertificateCapturingContext(sslFactory, sslFactory.getSslSocketFactory(), certificatesCollector);
+    }
+
+    /**
+     * Holds all state needed to capture the certificate chain of a single connection.
+     * Every invocation of {@link #get(String)} and {@link #call(String)} gets its own
+     * instance so that concurrent requests can never share or overwrite each other's
+     * captured certificates.
+     */
+    private static final class CertificateCapturingContext {
+
+        private final SSLFactory sslFactory;
+        private final SSLSocketFactory sslSocketFactory;
+        private final Map<String, List<X509Certificate>> certificatesCollector;
+
+        private CertificateCapturingContext(SSLFactory sslFactory,
+                                           SSLSocketFactory sslSocketFactory,
+                                           Map<String, List<X509Certificate>> certificatesCollector) {
+            this.sslFactory = sslFactory;
+            this.sslSocketFactory = sslSocketFactory;
+            this.certificatesCollector = certificatesCollector;
         }
     }
 
@@ -263,11 +293,17 @@ public class CertificateExtractingClient {
     }
 
     public Map<String, List<X509Certificate>> getCertificatesCollector() {
-        return Collections.unmodifiableMap(certificatesCollector);
+        return Collections.emptyMap();
     }
 
+    /**
+     * @deprecated Certificates are now captured in a context which is scoped to a single
+     * connection and discarded afterwards, so there is no longer any shared collector to clear.
+     * This method is kept for backwards compatibility and is a no-op.
+     */
+    @Deprecated
     public void clearCertificatesCollector() {
-        certificatesCollector.clear();
+        // no-op: captured certificates are scoped per connection and never shared
     }
 
     public static Builder builder() {

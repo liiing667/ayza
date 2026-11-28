@@ -139,4 +139,21 @@ class CertificateCapturingX509ExtendedTrustManagerShould {
         assertThat(certificatesCollector.values().stream().flatMap(Collection::stream).collect(Collectors.toList())).contains(certificate);
     }
 
+    @Test
+    void checkServerTrustedWithoutHostDetailsMergesChainsWithoutDuplicatingTheExistingChain() throws CertificateException {
+        X509Certificate firstCertificate = mock(X509Certificate.class);
+        X509Certificate secondCertificate = mock(X509Certificate.class);
+        X509ExtendedTrustManager trustManager = mock(X509ExtendedTrustManager.class);
+        Map<String, List<X509Certificate>> certificatesCollector = new ConcurrentHashMap<>();
+
+        CertificateCapturingX509ExtendedTrustManager victim = new CertificateCapturingX509ExtendedTrustManager(trustManager, certificatesCollector);
+        victim.checkServerTrusted(new X509Certificate[]{firstCertificate}, null);
+        victim.checkServerTrusted(new X509Certificate[]{secondCertificate}, null);
+
+        verify(trustManager, times(1)).checkServerTrusted(new X509Certificate[]{firstCertificate}, null);
+        verify(trustManager, times(1)).checkServerTrusted(new X509Certificate[]{secondCertificate}, null);
+        assertThat(certificatesCollector.get("no-host"))
+                .containsExactly(firstCertificate, secondCertificate);
+    }
+
 }

@@ -39,7 +39,6 @@ public class CertificateCapturingX509ExtendedTrustManager extends DelegatingX509
     private static final Function<X509Certificate[], List<X509Certificate>> COLLECTION_MAPPER = chain -> new ArrayList<>(Arrays.asList(chain));
     private static final BiFunction<List<X509Certificate>, X509Certificate[], List<X509Certificate>> COLLECTION_MERGER = (list, array) -> {
         List<X509Certificate> result = new ArrayList<>(list);
-        result.addAll(list);
         result.addAll(Arrays.asList(array));
         return result;
     };

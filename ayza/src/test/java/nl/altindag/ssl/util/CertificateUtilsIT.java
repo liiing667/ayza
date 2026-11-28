@@ -30,6 +30,13 @@ import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -87,6 +94,67 @@ class CertificateUtilsIT {
 
         assertThat(certificatesFromRemote.get("https://localhost:8450")).hasSizeGreaterThan(0);
         assertThat(certificatesFromRemote.get("https://localhost:8451")).hasSizeGreaterThan(0);
+    }
+
+    @Test
+    void getRemoteCertificatesConcurrentlyWithoutMixingCertificateChains() throws Exception {
+        CertificateExtractingClient client = CertificateExtractingClient.builder()
+                .withResolvedRootCa(false)
+                .build();
+
+        String urlForServerOne = "https://localhost:8450";
+        String urlForServerTwo = "https://localhost:8451";
+
+        List<X509Certificate> expectedChainForServerOne = client.get(urlForServerOne);
+        List<X509Certificate> expectedChainForServerTwo = client.get(urlForServerTwo);
+
+        ExecutorService executorService = Executors.newFixedThreadPool(8);
+        CountDownLatch start = new CountDownLatch(1);
+        ConcurrentLinkedQueue<Throwable> failures = new ConcurrentLinkedQueue<>();
+
+        try {
+            List<Future<?>> futures = Arrays.asList(
+                    submitConcurrentExtraction(executorService, start, failures, client, urlForServerOne, expectedChainForServerOne),
+                    submitConcurrentExtraction(executorService, start, failures, client, urlForServerTwo, expectedChainForServerTwo));
+
+            start.countDown();
+
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executorService.shutdownNow();
+        }
+
+        assertThat(failures).isEmpty();
+    }
+
+    private Future<?> submitConcurrentExtraction(ExecutorService executorService,
+                                                 CountDownLatch start,
+                                                 ConcurrentLinkedQueue<Throwable> failures,
+                                                 CertificateExtractingClient client,
+                                                 String url,
+                                                 List<X509Certificate> expectedChain) {
+        return executorService.submit(() -> {
+            start.await();
+            for (int i = 0; i < 50; i++) {
+                List<X509Certificate> actualChain = client.get(url);
+                if (!actualChain.equals(expectedChain)) {
+                    failures.add(new AssertionError(String.format(
+                            "The certificate chain returned for [%s] changed during concurrent access.%nExpected: %s%nActual:   %s",
+                            url,
+                            describe(expectedChain),
+                            describe(actualChain))));
+                    return;
+                }
+            }
+        });
+    }
+
+    private static List<String> describe(List<X509Certificate> certificates) {
+        return certificates.stream()
+                .map(certificate -> certificate.getSubjectX500Principal().getName())
+                .collect(Collectors.toList());
     }
 
     @Test
